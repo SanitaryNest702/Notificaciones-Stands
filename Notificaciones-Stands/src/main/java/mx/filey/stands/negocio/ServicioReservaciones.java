@@ -1,5 +1,6 @@
 package mx.filey.stands.negocio;
 
+import mx.filey.stands.excepciones.NegocioException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -123,11 +124,38 @@ public class ServicioReservaciones {
                 && hoy.isAfter(r.getFechaVigencia());
             if (vencida) {
                 r.cancelar();
+                reservaciones.actualizar(r);
                 servicioStands.cambiarEstado(r.getStand().getId(), EstadoStand.DISPONIBLE);
                 liberadas.add(r);
             }
         }
         return liberadas;
+    }
+
+    /** Update: cancela una reservación activa y devuelve su stand a Disponible si estaba Reservado. */
+    public Reservacion cancelar(String id) {
+        Reservacion r = obtener(id);
+        if (!r.isActiva()) {
+            throw new NegocioException("La reservacion " + id + " ya esta cancelada");
+        }
+        if (r.getStand().getEstado() == EstadoStand.OCUPADO) {
+            throw new NegocioException(
+                "No se puede cancelar la reservacion " + id + ": su stand ya esta ocupado");
+        }
+        r.cancelar();
+        reservaciones.actualizar(r);
+        if (r.getStand().getEstado() == EstadoStand.RESERVADO) {
+            servicioStands.cambiarEstado(r.getStand().getId(), EstadoStand.DISPONIBLE);
+        }
+        return r;
+    }
+
+    /** Delete: elimina una reservación que ya está cancelada. */
+    public void eliminar(String id) {
+        if (obtener(id).isActiva()) {
+            throw new NegocioException("Cancela la reservacion " + id + " antes de eliminarla");
+        }
+        reservaciones.eliminar(id);
     }
 
     public Reservacion obtener(String id) {

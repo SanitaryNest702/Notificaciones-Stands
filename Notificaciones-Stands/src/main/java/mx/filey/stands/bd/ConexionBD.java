@@ -1,5 +1,6 @@
 package mx.filey.stands.bd;
 
+import mx.filey.stands.excepciones.ErrorBaseDatos;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;

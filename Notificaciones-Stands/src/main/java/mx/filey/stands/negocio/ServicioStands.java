@@ -1,5 +1,6 @@
 package mx.filey.stands.negocio;
 
+import mx.filey.stands.excepciones.NegocioException;
 import java.util.List;
 
 import mx.filey.stands.datos.EstadoStand;
@@ -59,10 +60,38 @@ public class ServicioStands {
 
     /** Cambia el estado de un stand traduciendo los errores a {@link NegocioException}. */
     public void cambiarEstado(String id, EstadoStand nuevo) {
+        Stand stand = obtener(id);
         try {
-            obtener(id).cambiarEstado(nuevo);
+            stand.cambiarEstado(nuevo);
         } catch (IllegalStateException e) {
             throw new NegocioException(e.getMessage());
         }
+        repositorio.actualizar(stand);
+    }
+
+    /** Update: cambia las dimensiones de un stand disponible y recalcula su precio. */
+    public Stand actualizarDimensiones(String id, double metrosCuadrados) {
+        if (metrosCuadrados <= 0) {
+            throw new NegocioException("Los metros cuadrados deben ser mayores a cero");
+        }
+        Stand actual = obtener(id);
+        if (actual.getEstado() != EstadoStand.DISPONIBLE) {
+            throw new NegocioException(
+                "Solo se puede editar un stand disponible (estado: " + actual.getEstado() + ")");
+        }
+        Stand editado = new Stand(id, metrosCuadrados, calculadora.precioDeStand(metrosCuadrados),
+            actual.getEstado());
+        repositorio.actualizar(editado);
+        return editado;
+    }
+
+    /** Delete: elimina un stand que no esté reservado ni ocupado. */
+    public void eliminar(String id) {
+        Stand stand = obtener(id);
+        if (stand.getEstado() == EstadoStand.RESERVADO || stand.getEstado() == EstadoStand.OCUPADO) {
+            throw new NegocioException(
+                "No se puede eliminar un stand " + stand.getEstado().name().toLowerCase());
+        }
+        repositorio.eliminar(id);
     }
 }

@@ -1,5 +1,6 @@
 package mx.filey.stands.app;
 
+import mx.filey.stands.excepciones.NegocioException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -14,7 +15,6 @@ import mx.filey.stands.datos.RepositorioEnMemoria;
 import mx.filey.stands.datos.Reservacion;
 import mx.filey.stands.datos.Stand;
 import mx.filey.stands.negocio.CalculadoraPrecios;
-import mx.filey.stands.negocio.NegocioException;
 import mx.filey.stands.negocio.RelojSimulado;
 import mx.filey.stands.negocio.ServicioReservaciones;
 import mx.filey.stands.negocio.ServicioStands;

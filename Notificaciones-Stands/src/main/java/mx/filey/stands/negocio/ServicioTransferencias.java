@@ -1,5 +1,6 @@
 package mx.filey.stands.negocio;
 
+import mx.filey.stands.excepciones.NegocioException;
 import mx.filey.stands.datos.EstadoStand;
 import mx.filey.stands.datos.Reservacion;
 import mx.filey.stands.datos.Stand;
