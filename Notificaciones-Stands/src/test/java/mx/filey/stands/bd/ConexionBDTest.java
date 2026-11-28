@@ -96,16 +96,17 @@ class ConexionBDTest {
     }
 
     @Test
-    void losScriptsIncluidosTienenLasTresTablasYSusDatos() {
-        // Se leen desde los recursos del proyecto: schema.sql crea 3 tablas y datos.sql inserta en las 3.
+    void losScriptsIncluidosTienenLasCuatroTablasYSusDatos() {
+        // Se leen desde los recursos del proyecto: schema.sql crea 4 tablas y datos.sql carga las 3 primeras (los pagos se registran en la app).
         List<String> esquema = InicializadorBD.separarSentencias(leer("/bd/schema.sql"));
         List<String> datos = InicializadorBD.separarSentencias(leer("/bd/datos.sql"));
 
-        assertEquals(3, esquema.size());
+        assertEquals(4, esquema.size());
         assertEquals(3, datos.size());
         assertTrue(esquema.get(0).contains("stands"));
         assertTrue(esquema.get(1).contains("editoriales"));
         assertTrue(esquema.get(2).contains("reservaciones"));
+        assertTrue(esquema.get(3).contains("pagos"));
     }
 
     private static String leer(String ruta) {

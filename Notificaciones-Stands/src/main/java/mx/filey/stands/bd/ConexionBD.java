@@ -20,31 +20,66 @@ public class ConexionBD {
     private final String url;
     private final String usuario;
     private final String password;
+    /** De dónde salió la configuración (variables de entorno, un archivo o el respaldo local). */
+    private final String origen;
+    private final boolean respaldoSinConfiguracion;
 
     public ConexionBD(String url, String usuario, String password) {
+        this(url, usuario, password, "valores indicados en el codigo", false);
+    }
+
+    private ConexionBD(String url, String usuario, String password,
+                       String origen, boolean respaldoSinConfiguracion) {
         if (url == null || url.isBlank()) {
             throw new IllegalArgumentException("La URL de la base de datos no puede estar vacia");
         }
         this.url = url;
         this.usuario = usuario;
         this.password = password;
+        this.origen = origen;
+        this.respaldoSinConfiguracion = respaldoSinConfiguracion;
     }
 
     public static ConexionBD cargar() {
         String url = limpio(System.getenv("DB_URL"));
         String usuario = limpio(System.getenv("DB_USUARIO"));
         String password = limpio(System.getenv("DB_PASSWORD"));
+        String origen = "variables de entorno (DB_URL)";
 
         if (url == null) {
-            Properties archivo = leerArchivo(Path.of(ARCHIVO_PROPIEDADES));
-            url = limpio(archivo.getProperty("url"));
-            usuario = limpio(archivo.getProperty("usuario"));
-            password = limpio(archivo.getProperty("password"));
+            Path archivoEncontrado = buscarArchivoPropiedades();
+            if (archivoEncontrado != null) {
+                Properties archivo = leerArchivo(archivoEncontrado);
+                url = limpio(archivo.getProperty("url"));
+                usuario = limpio(archivo.getProperty("usuario"));
+                password = limpio(archivo.getProperty("password"));
+                origen = "archivo " + archivoEncontrado;
+                if (url == null) {
+                    throw new ErrorBaseDatos("El archivo " + archivoEncontrado
+                        + " existe pero no tiene la linea 'url=...'");
+                }
+            }
         }
         if (url == null) {
-            return new ConexionBD(URL_RESPALDO, null, null);
+            String carpeta = Path.of("").toAbsolutePath().toString();
+            return new ConexionBD(URL_RESPALDO, null, null,
+                "NO SE ENCONTRO bd.properties (se busco en " + carpeta + " y en su carpeta superior)", true);
         }
-        return desdeValores(url, usuario, password);
+        ConexionBD conexion = desdeValores(url, usuario, password);
+        return new ConexionBD(conexion.url, conexion.usuario, conexion.password, origen, false);
+    }
+
+    /** Busca bd.properties en la carpeta de trabajo y, si no está, en la carpeta de arriba. */
+    private static Path buscarArchivoPropiedades() {
+        Path carpeta = Path.of("").toAbsolutePath();
+        for (int nivel = 0; nivel < 2 && carpeta != null; nivel++) {
+            Path candidato = carpeta.resolve(ARCHIVO_PROPIEDADES);
+            if (Files.isRegularFile(candidato)) {
+                return candidato;
+            }
+            carpeta = carpeta.getParent();
+        }
+        return null;
     }
 
     public static ConexionBD desdeValores(String url, String usuario, String password) {
@@ -130,6 +165,16 @@ public class ConexionBD {
 
     String getUsuario() { return usuario; }
     String getPassword() { return password; }
+
+    /** Texto que explica de dónde se tomó la configuración de la conexión. */
+    public String getOrigen() {
+        return origen;
+    }
+
+    /** {@code true} si no había configuración y se usa el SQLite local por omisión. */
+    public boolean esRespaldoSinConfiguracion() {
+        return respaldoSinConfiguracion;
+    }
 
     public boolean esSQLite() {
         return url.startsWith("jdbc:sqlite:");

@@ -12,58 +12,96 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Crea las tablas y carga los datos de ejemplo si todavía no existen.
- * Los scripts están en {@code src/main/resources/bd/} ({@code schema.sql} y {@code datos.sql}).
- * Es un paso de preparación; la lectura de las entidades la hacen los DAOs.
+ * Prepara el esquema de la base de datos y carga los datos de ejemplo cuando
+ * todavía no existen las tablas principales. También migra bases anteriores
+ * agregando los campos de costo y descuento, además de la tabla pagos.
  */
 public final class InicializadorBD {
 
-    private static final String[] TABLAS = {"stands", "editoriales", "reservaciones"};
-    private static final String[] SCRIPTS = {"/bd/schema.sql", "/bd/datos.sql"};
+    private static final String[] TABLAS_BASE = {"stands", "editoriales", "reservaciones"};
 
     private InicializadorBD() {
     }
 
     /**
-     * Si falta alguna de las 3 tablas, ejecuta los scripts de esquema y datos.
+     * Ejecuta el esquema de forma idempotente, aplica las migraciones necesarias
+     * y carga los datos de demostración únicamente cuando faltaban tablas base.
      *
-     * @return {@code true} si hubo que crear las tablas; {@code false} si ya existían
+     * @return {@code true} si fue necesario crear tablas base o migrar el esquema.
      */
     public static boolean prepararSiHaceFalta(ConexionBD bd) {
         try (Connection conexion = bd.abrir()) {
-            if (existenLasTablas(conexion)) {
-                return false;
+            boolean faltabanTablasBase = !existenLasTablasBase(conexion);
+            boolean faltabanColumnas = !tieneColumnasDePagos(conexion);
+            ejecutarScript(conexion, "/bd/schema.sql");
+            asegurarColumna(conexion, "costo_aplicable",
+                "ALTER TABLE reservaciones ADD COLUMN costo_aplicable NUMERIC(10,2) NOT NULL DEFAULT 0");
+            asegurarColumna(conexion, "descuento_asegurado",
+                "ALTER TABLE reservaciones ADD COLUMN descuento_asegurado BOOLEAN NOT NULL DEFAULT FALSE");
+            if (faltabanTablasBase) {
+                ejecutarScript(conexion, "/bd/datos.sql");
             }
-            ejecutarScripts(conexion);
-            return true;
+            actualizarCostosAnteriores(conexion);
+            return faltabanTablasBase || faltabanColumnas;
         } catch (SQLException e) {
             throw new ErrorBaseDatos("No se pudieron preparar las tablas: " + e.getMessage(), e);
         }
     }
 
-    private static boolean existenLasTablas(Connection conexion) {
-        for (String tabla : TABLAS) {
+    private static boolean existenLasTablasBase(Connection conexion) {
+        for (String tabla : TABLAS_BASE) {
             try (Statement consulta = conexion.createStatement();
                  ResultSet resultado = consulta.executeQuery("SELECT COUNT(*) FROM " + tabla)) {
                 resultado.next();
             } catch (SQLException e) {
-                return false; // la tabla no existe todavia
+                return false;
             }
         }
         return true;
     }
 
-    private static void ejecutarScripts(Connection conexion) throws SQLException {
+    private static boolean tieneColumnasDePagos(Connection conexion) {
+        return existeColumna(conexion, "reservaciones", "costo_aplicable")
+            && existeColumna(conexion, "reservaciones", "descuento_asegurado");
+    }
+
+    private static boolean existeColumna(Connection conexion, String tabla, String columna) {
+        try (Statement consulta = conexion.createStatement();
+             ResultSet resultado = consulta.executeQuery(
+                 "SELECT " + columna + " FROM " + tabla + " WHERE 1 = 0")) {
+            return true;
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    private static void asegurarColumna(Connection conexion, String columna, String sql) throws SQLException {
+        if (!existeColumna(conexion, "reservaciones", columna)) {
+            try (Statement sentencia = conexion.createStatement()) {
+                sentencia.execute(sql);
+            }
+        }
+    }
+
+    /** Asigna a las reservaciones antiguas el precio actual de su stand. */
+    private static void actualizarCostosAnteriores(Connection conexion) throws SQLException {
+        String sql = "UPDATE reservaciones SET costo_aplicable = "
+            + "(SELECT precio FROM stands WHERE stands.id = reservaciones.stand_id) "
+            + "WHERE costo_aplicable IS NULL OR costo_aplicable <= 0";
+        try (Statement sentencia = conexion.createStatement()) {
+            sentencia.executeUpdate(sql);
+        }
+    }
+
+    private static void ejecutarScript(Connection conexion, String ruta) throws SQLException {
         boolean autoCommitOriginal = conexion.getAutoCommit();
         conexion.setAutoCommit(false);
         try (Statement sentencia = conexion.createStatement()) {
-            for (String script : SCRIPTS) {
-                for (String sql : separarSentencias(leerRecurso(script))) {
-                    sentencia.execute(sql);
-                }
+            for (String sql : separarSentencias(leerRecurso(ruta))) {
+                sentencia.execute(sql);
             }
             conexion.commit();
-        } catch (SQLException e) {
+        } catch (SQLException | RuntimeException e) {
             conexion.rollback();
             throw e;
         } finally {
@@ -87,7 +125,7 @@ public final class InicializadorBD {
         StringBuilder sinComentarios = new StringBuilder();
         for (String linea : script.split("\\R")) {
             if (!linea.trim().startsWith("--")) {
-                sinComentarios.append(linea).append('\n');
+                sinComentarios.append(linea).append((char) 10);
             }
         }
         List<String> sentencias = new ArrayList<>();
@@ -99,3 +137,4 @@ public final class InicializadorBD {
         return sentencias;
     }
 }
+

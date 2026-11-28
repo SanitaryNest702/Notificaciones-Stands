@@ -14,25 +14,29 @@ import mx.filey.stands.datos.Repositorio;
 import mx.filey.stands.datos.Reservacion;
 import mx.filey.stands.datos.Stand;
 import mx.filey.stands.excepciones.ErrorBaseDatos;
+import mx.filey.stands.excepciones.IntegridadReferencialException;
 import mx.filey.stands.excepciones.RegistroDuplicadoException;
 import mx.filey.stands.excepciones.RegistroNoEncontradoException;
 
 /**
- * CRUD de la tabla {@code reservaciones}. Los pagos no se guardan en esta fase.
- * Solo se puede insertar una reservación si su stand y su editorial existen.
+ * CRUD de la tabla {@code reservaciones}. Al leer una reservación también recupera
+ * su historial de pagos desde {@link PagoDAO}.
  */
 public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> {
 
     private static final String COLUMNAS =
-        "id, stand_id, editorial_id, fecha_reserva, fecha_vigencia, activa";
+        "id, stand_id, editorial_id, fecha_reserva, fecha_vigencia, activa, "
+        + "costo_aplicable, descuento_asegurado";
 
     private final StandDAO standDAO;
     private final EditorialDAO editorialDAO;
+    private final PagoDAO pagoDAO;
 
     public ReservacionDAO(ConexionBD bd) {
         super(bd);
         this.standDAO = new StandDAO(bd);
         this.editorialDAO = new EditorialDAO(bd);
+        this.pagoDAO = new PagoDAO(bd);
     }
 
     @Override
@@ -41,7 +45,7 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
             throw new RegistroDuplicadoException("una reservacion", reservacion.getId());
         }
         exigirReferencias(reservacion);
-        String sql = "INSERT INTO reservaciones (" + COLUMNAS + ") VALUES (?, ?, ?, ?, ?, ?)";
+        String sql = "INSERT INTO reservaciones (" + COLUMNAS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
         try (Connection conexion = bd.abrir();
              PreparedStatement pstmt = conexion.prepareStatement(sql)) {
             pstmt.setString(1, reservacion.getId());
@@ -50,6 +54,8 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
             pstmt.setObject(4, reservacion.getFechaReserva());
             pstmt.setObject(5, reservacion.getFechaVigencia());
             pstmt.setBoolean(6, reservacion.isActiva());
+            pstmt.setBigDecimal(7, reservacion.getCostoAplicable());
+            pstmt.setBoolean(8, reservacion.isDescuentoAsegurado());
             pstmt.executeUpdate();
         } catch (SQLException e) {
             throw new ErrorBaseDatos("Error al insertar la reservacion " + reservacion.getId(), e);
@@ -88,7 +94,7 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
     public void actualizar(Reservacion reservacion) {
         exigirReferencias(reservacion);
         String sql = "UPDATE reservaciones SET stand_id = ?, editorial_id = ?, fecha_reserva = ?, "
-            + "fecha_vigencia = ?, activa = ? WHERE id = ?";
+            + "fecha_vigencia = ?, activa = ?, costo_aplicable = ?, descuento_asegurado = ? WHERE id = ?";
         try (Connection conexion = bd.abrir();
              PreparedStatement pstmt = conexion.prepareStatement(sql)) {
             pstmt.setString(1, reservacion.getStand().getId());
@@ -96,7 +102,9 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
             pstmt.setObject(3, reservacion.getFechaReserva());
             pstmt.setObject(4, reservacion.getFechaVigencia());
             pstmt.setBoolean(5, reservacion.isActiva());
-            pstmt.setString(6, reservacion.getId());
+            pstmt.setBigDecimal(6, reservacion.getCostoAplicable());
+            pstmt.setBoolean(7, reservacion.isDescuentoAsegurado());
+            pstmt.setString(8, reservacion.getId());
             if (pstmt.executeUpdate() == 0) {
                 throw new RegistroNoEncontradoException("una reservacion", reservacion.getId());
             }
@@ -109,6 +117,11 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
     public void eliminar(String id) {
         if (!existe(id)) {
             throw new RegistroNoEncontradoException("una reservacion", id);
+        }
+        int pagos = contar("SELECT COUNT(*) FROM pagos WHERE reservacion_id = ?", id);
+        if (pagos > 0) {
+            throw new IntegridadReferencialException(
+                "No se puede eliminar la reservacion " + id + ": tiene " + pagos + " pago(s) registrado(s)");
         }
         try (Connection conexion = bd.abrir();
              PreparedStatement pstmt = conexion.prepareStatement("DELETE FROM reservaciones WHERE id = ?")) {
@@ -148,6 +161,11 @@ public class ReservacionDAO extends DAOBase implements Repositorio<Reservacion> 
             fecha(rs, "fecha_vigencia"));
         if (!rs.getBoolean("activa")) {
             reservacion.cancelar();
+        }
+        reservacion.restaurarCostoAplicable(rs.getBigDecimal("costo_aplicable"),
+            rs.getBoolean("descuento_asegurado"));
+        for (mx.filey.stands.datos.Pago pago : pagoDAO.listarPorReservacion(reservacion.getId())) {
+            reservacion.registrarPago(pago);
         }
         return reservacion;
     }

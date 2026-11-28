@@ -1,51 +1,59 @@
 package mx.filey.stands.app;
 
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLException;
+import java.time.DateTimeException;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Scanner;
 
 import mx.filey.stands.bd.ConexionBD;
 import mx.filey.stands.bd.EditorialDAO;
 import mx.filey.stands.bd.InicializadorBD;
+import mx.filey.stands.bd.PagoDAO;
 import mx.filey.stands.bd.ReservacionDAO;
 import mx.filey.stands.bd.StandDAO;
 import mx.filey.stands.configuracion.Configuracion;
 import mx.filey.stands.datos.Editorial;
 import mx.filey.stands.datos.EstadoStand;
 import mx.filey.stands.datos.Reservacion;
+import mx.filey.stands.datos.Pago;
 import mx.filey.stands.datos.Stand;
 import mx.filey.stands.excepciones.ErrorBaseDatos;
 import mx.filey.stands.excepciones.StandsException;
 import mx.filey.stands.negocio.CalculadoraPrecios;
+import mx.filey.stands.negocio.ServicioEditoriales;
 import mx.filey.stands.negocio.ServicioReservaciones;
 import mx.filey.stands.negocio.ServicioStands;
 
 /**
  * Vista de consola con el CRUD completo sobre la base de datos.
- * Los stands y las reservaciones pasan por la capa de negocio; las editoriales usan su DAO.
+ * Solo habla con la capa de negocio (servicios); los DAOs únicamente se crean aquí, al armar el sistema.
  */
 public class Mainbd {
 
     private final Scanner entrada = new Scanner(System.in);
-    private final EditorialDAO editorialDAO;
     private final ServicioStands servicioStands;
+    private final ServicioEditoriales servicioEditoriales;
     private final ServicioReservaciones servicioReservaciones;
-    private final StandDAO standDAO;
-    private final ReservacionDAO reservacionDAO;
 
+    /** Arma las capas: conexión -> DAOs (bd) -> servicios (negocio) -> esta vista. */
     private Mainbd(ConexionBD bd) {
         Configuracion configuracion = Configuracion.cargarPorDefecto();
-        this.standDAO = new StandDAO(bd);
-        this.editorialDAO = new EditorialDAO(bd);
-        this.reservacionDAO = new ReservacionDAO(bd);
+        StandDAO standDAO = new StandDAO(bd);
+        EditorialDAO editorialDAO = new EditorialDAO(bd);
+        ReservacionDAO reservacionDAO = new ReservacionDAO(bd);
+        PagoDAO pagoDAO = new PagoDAO(bd);
         CalculadoraPrecios calculadora = new CalculadoraPrecios(configuracion);
         this.servicioStands = new ServicioStands(standDAO, calculadora);
+        this.servicioEditoriales = new ServicioEditoriales(editorialDAO);
         this.servicioReservaciones = new ServicioReservaciones(
-            servicioStands, editorialDAO, reservacionDAO, calculadora, configuracion, () -> LocalDate.now());
+            servicioStands, editorialDAO, reservacionDAO, calculadora, configuracion,
+            () -> LocalDate.now(), pagoDAO);
     }
 
     public static void main(String[] args) {
@@ -54,9 +62,15 @@ public class Mainbd {
             System.out.println("=== Conexion a la base de datos ===");
             System.out.println("Tipo : " + bd.getDescripcion());
             System.out.println("URL  : " + bd.getUrlSegura());
+            System.out.println("Config: " + bd.getOrigen());
+            if (bd.esRespaldoSinConfiguracion()) {
+                System.out.println("*** ATENCION: NO ESTAS CONECTADO A NEON. Se usa SQLite local ("
+                    + java.nio.file.Path.of("stands.db").toAbsolutePath() + "). ***");
+                System.out.println("*** Crea bd.properties junto al pom.xml (ver bd.properties.ejemplo). ***");
+            }
             System.out.println("Estado: " + probarConexion(bd));
             if (InicializadorBD.prepararSiHaceFalta(bd)) {
-                System.out.println("Las tablas no existian: se crearon y se cargaron los datos de ejemplo.");
+                System.out.println("Se preparo el esquema (tablas creadas o migradas con la tabla pagos).");
             }
             new Mainbd(bd).menu();
         } catch (ErrorBaseDatos e) {
@@ -84,6 +98,7 @@ public class Mainbd {
             System.out.println("1. Stands");
             System.out.println("2. Editoriales");
             System.out.println("3. Reservaciones");
+            System.out.println("4. Pagos");
             System.out.println("0. Salir");
             String opcion = pedir("Opcion");
             try {
@@ -91,13 +106,14 @@ public class Mainbd {
                     case "1": menuStands(); break;
                     case "2": menuEditoriales(); break;
                     case "3": menuReservaciones(); break;
+                    case "4": menuPagos(); break;
                     case "0": salir = true; break;
                     default: System.out.println("Opcion no valida.");
                 }
             } catch (StandsException e) {
                 System.out.println("ERROR: " + e.getMessage());
-            } catch (IllegalArgumentException e) {
-                System.out.println("ERROR: valor no valido (numero o estado incorrecto).");
+            } catch (IllegalArgumentException | DateTimeException e) {
+                System.out.println("ERROR: valor no valido (numero, estado o fecha incorrectos).");
             }
         }
     }
@@ -136,17 +152,17 @@ public class Mainbd {
         System.out.println("\n-- EDITORIALES --");
         System.out.println("1. Listar  2. Crear  3. Editar  4. Eliminar");
         switch (pedir("Opcion")) {
-            case "1": mostrarEditoriales(editorialDAO.listar()); break;
+            case "1": mostrarEditoriales(servicioEditoriales.listar()); break;
             case "2":
-                editorialDAO.guardar(new Editorial(pedir("Id"), pedir("Nombre"), pedir("Correo")));
+                servicioEditoriales.crear(pedir("Id"), pedir("Nombre"), pedir("Correo"));
                 System.out.println("Editorial creada.");
                 break;
             case "3":
-                editorialDAO.actualizar(new Editorial(pedir("Id"), pedir("Nombre"), pedir("Correo")));
+                servicioEditoriales.actualizar(pedir("Id"), pedir("Nombre"), pedir("Correo"));
                 System.out.println("Editorial actualizada.");
                 break;
             case "4":
-                editorialDAO.eliminar(pedir("Id"));
+                servicioEditoriales.eliminar(pedir("Id"));
                 System.out.println("Editorial eliminada.");
                 break;
             default: System.out.println("Opcion no valida.");
@@ -157,9 +173,9 @@ public class Mainbd {
 
     private void menuReservaciones() {
         System.out.println("\n-- RESERVACIONES --");
-        System.out.println("1. Listar  2. Crear  3. Cancelar  4. Eliminar (solo canceladas)");
+        System.out.println("1. Listar  2. Crear  3. Cancelar  4. Eliminar (solo canceladas)  5. Liberar vencidas");
         switch (pedir("Opcion")) {
-            case "1": mostrarReservaciones(reservacionDAO.listar()); break;
+            case "1": mostrarReservaciones(servicioReservaciones.listar()); break;
             case "2":
                 Reservacion r = servicioReservaciones.reservar(pedir("Id del stand"), pedir("Id de la editorial"));
                 System.out.println("Creada: " + r.getId() + " (vigente hasta " + r.getFechaVigencia() + ")");
@@ -172,8 +188,72 @@ public class Mainbd {
                 servicioReservaciones.eliminar(pedir("Id de la reservacion"));
                 System.out.println("Reservacion eliminada.");
                 break;
+            case "5":
+                List<Reservacion> liberadas = servicioReservaciones.liberarReservasVencidas();
+                System.out.println("Reservaciones vencidas liberadas: " + liberadas.size());
+                for (Reservacion v : liberadas) {
+                    System.out.println("  " + v.getId() + " (stand " + v.getStand().getId() + " vuelve a Disponible)");
+                }
+                break;
             default: System.out.println("Opcion no valida.");
         }
+    }
+
+    // ---------- Pagos ----------
+
+    private void menuPagos() {
+        System.out.println("\n-- PAGOS DE RESERVACIONES --");
+        System.out.println("1. Registrar abono");
+        System.out.println("2. Consultar pagos por mes");
+        System.out.println("3. Consultar pagos por reservacion");
+        System.out.println("4. Actualizar pago");
+        System.out.println("5. Eliminar pago");
+        switch (pedir("Opcion")) {
+            case "1": {
+                String idReservacion = pedir("Id de la reservacion");
+                BigDecimal monto = new BigDecimal(pedir("Monto del abono"));
+                Reservacion r = servicioReservaciones.registrarPago(idReservacion, monto);
+                List<Pago> pagos = servicioReservaciones.listarPagosPorReservacion(idReservacion);
+                mostrarPagos(pagos);
+                System.out.println("Total pagado: $" + r.getMontoPagado()
+                    + " | Saldo pendiente: $" + r.getSaldoPendiente());
+                break;
+            }
+            case "2": {
+                YearMonth mes = YearMonth.parse(pedir("Mes (AAAA-MM)"));
+                mostrarPagos(servicioReservaciones.listarPagosPorMes(mes));
+                break;
+            }
+            case "3":
+                mostrarPagos(servicioReservaciones.listarPagosPorReservacion(
+                    pedir("Id de la reservacion")));
+                break;
+            case "4": {
+                String id = pedir("Id del pago");
+                BigDecimal monto = new BigDecimal(pedir("Nuevo monto"));
+                LocalDate fecha = LocalDate.parse(pedir("Nueva fecha (AAAA-MM-DD)"));
+                System.out.println("Actualizado: " + servicioReservaciones.actualizarPago(id, monto, fecha));
+                break;
+            }
+            case "5":
+                servicioReservaciones.eliminarPago(pedir("Id del pago"));
+                System.out.println("Pago eliminado.");
+                break;
+            default: System.out.println("Opcion no valida.");
+        }
+    }
+
+    private static void mostrarPagos(List<Pago> pagos) {
+        encabezado("PAGOS", pagos.size());
+        System.out.printf("%-10s %-10s %-12s %12s%n", "ID", "RESERVA", "FECHA", "MONTO");
+        BigDecimal total = BigDecimal.ZERO;
+        for (Pago pago : pagos) {
+            System.out.printf("%-10s %-10s %-12s %12s%n", pago.getId(),
+                pago.getIdReservacion(), pago.getFecha(),
+                "$" + pago.getMonto().setScale(2, RoundingMode.HALF_UP));
+            total = total.add(pago.getMonto());
+        }
+        System.out.println("Total de pagos: $" + total);
     }
 
     // ---------- Vista ----------

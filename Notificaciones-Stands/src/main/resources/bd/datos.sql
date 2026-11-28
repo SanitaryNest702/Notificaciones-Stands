@@ -1,7 +1,7 @@
 --- Datos de ejemplo (los mismos stands y editoriales de la demo en memoria).
 -- Se puede ejecutar varias veces: si el registro ya existe, se ignora.
 -- Precio = metros cuadrados x $1,500 (precioPorMetroCuadrado de configuracion.properties).
--- Los pagos no estan en la base de datos en esta fase, solo las reservaciones.
+-- Los pagos se registran posteriormente desde el modulo de pagos.
 
 INSERT INTO stands (id, metros_cuadrados, precio, estado) VALUES
     ('A-01',  9, 13500.00, 'OCUPADO'),

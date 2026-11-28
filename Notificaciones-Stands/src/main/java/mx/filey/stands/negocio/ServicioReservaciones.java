@@ -1,8 +1,8 @@
 package mx.filey.stands.negocio;
 
-import mx.filey.stands.excepciones.NegocioException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -11,8 +11,10 @@ import mx.filey.stands.datos.Editorial;
 import mx.filey.stands.datos.EstadoStand;
 import mx.filey.stands.datos.Pago;
 import mx.filey.stands.datos.Repositorio;
+import mx.filey.stands.datos.RepositorioPagos;
 import mx.filey.stands.datos.Reservacion;
 import mx.filey.stands.datos.Stand;
+import mx.filey.stands.excepciones.NegocioException;
 
 /**
  * Flujo de venta: reservar un stand, registrar pagos, pasar a Ocupado
@@ -25,6 +27,7 @@ public class ServicioReservaciones {
     private final CalculadoraPrecios calculadora;
     private final Configuracion configuracion;
     private final Reloj reloj;
+    private final RepositorioPagos pagos;
 
     public ServicioReservaciones(ServicioStands servicioStands,
                                  Repositorio<Editorial> editoriales,
@@ -32,12 +35,24 @@ public class ServicioReservaciones {
                                  CalculadoraPrecios calculadora,
                                  Configuracion configuracion,
                                  Reloj reloj) {
+        this(servicioStands, editoriales, reservaciones, calculadora, configuracion, reloj, null);
+    }
+
+    /** Constructor con pagos persistentes (base de datos); el de seis parámetros conserva el modo en memoria. */
+    public ServicioReservaciones(ServicioStands servicioStands,
+                                 Repositorio<Editorial> editoriales,
+                                 Repositorio<Reservacion> reservaciones,
+                                 CalculadoraPrecios calculadora,
+                                 Configuracion configuracion,
+                                 Reloj reloj,
+                                 RepositorioPagos pagos) {
         this.servicioStands = servicioStands;
         this.editoriales = editoriales;
         this.reservaciones = reservaciones;
         this.calculadora = calculadora;
         this.configuracion = configuracion;
         this.reloj = reloj;
+        this.pagos = pagos;
     }
 
     /** Una editorial aparta un stand disponible para pagar después. */
@@ -59,14 +74,38 @@ public class ServicioReservaciones {
             .orElseThrow(() -> new NegocioException("No existe la editorial " + idEditorial));
         Stand stand = servicioStands.obtener(idStand);
 
-        servicioStands.cambiarEstado(idStand, EstadoStand.RESERVADO);
-
         LocalDate hoy = reloj.hoy();
-        String id = "R-" + (reservaciones.listar().size() + 1);
         Reservacion reservacion = new Reservacion(
-            id, stand, editorial, hoy, hoy.plusDays(configuracion.getDiasVigenciaReserva()));
+            siguienteIdReservacion(), stand, editorial, hoy,
+            hoy.plusDays(configuracion.getDiasVigenciaReserva()));
         reservaciones.guardar(reservacion);
+        try {
+            servicioStands.cambiarEstado(idStand, EstadoStand.RESERVADO);
+        } catch (RuntimeException e) {
+            // No dejar una reservación huérfana si el stand no pudo pasar a Reservado.
+            reservaciones.eliminar(reservacion.getId());
+            throw e;
+        }
         return reservacion;
+    }
+
+    /**
+     * Calcula el siguiente identificador (R-n) a partir del mayor que existe.
+     * Contar las reservaciones repetiría ids después de eliminar alguna.
+     */
+    private String siguienteIdReservacion() {
+        int mayor = 0;
+        for (Reservacion r : reservaciones.listar()) {
+            String id = r.getId();
+            if (id.startsWith("R-")) {
+                try {
+                    mayor = Math.max(mayor, Integer.parseInt(id.substring(2)));
+                } catch (NumberFormatException ignorado) {
+                    // Un id con otro formato no afecta la numeración.
+                }
+            }
+        }
+        return "R-" + (mayor + 1);
     }
 
     /**
@@ -102,13 +141,125 @@ public class ServicioReservaciones {
         if (aplicaDescuento) {
             reservacion.asegurarDescuento(costo);
         }
-        reservacion.registrarPago(new Pago(monto, hoy));
+        Pago pago = new Pago(siguienteIdPago(), idReservacion, monto, hoy);
+        reservacion.registrarPago(pago);
+        if (pagos != null) {
+            if (aplicaDescuento) {
+                reservaciones.actualizar(reservacion);
+            }
+            pagos.guardar(pago);
+        }
 
         if (stand.getEstado() == EstadoStand.RESERVADO
                 && reservacion.haCubiertoAlMenos(configuracion.getPorcentajeMinimoOcupacion())) {
             servicioStands.cambiarEstado(stand.getId(), EstadoStand.OCUPADO);
         }
         return reservacion;
+    }
+
+    /** Consulta todos los abonos registrados durante un mes calendario. */
+    public List<Pago> listarPagosPorMes(YearMonth mes) {
+        exigirPagos();
+        return pagos.listarPorMes(mes);
+    }
+
+    /** Consulta el historial de pagos de una reservación. */
+    public List<Pago> listarPagosPorReservacion(String idReservacion) {
+        exigirPagos();
+        obtener(idReservacion);
+        return pagos.listarPorReservacion(idReservacion);
+    }
+
+    /** Modifica monto y fecha de un pago sin permitir que el total exceda el costo acordado. */
+    public Pago actualizarPago(String idPago, BigDecimal nuevoMonto, LocalDate nuevaFecha) {
+        exigirPagos();
+        if (nuevoMonto == null || nuevoMonto.signum() <= 0 || nuevaFecha == null) {
+            throw new NegocioException("El monto debe ser mayor a cero y la fecha es obligatoria");
+        }
+        Pago anterior = pagos.buscarPorId(idPago)
+            .orElseThrow(() -> new NegocioException("No existe el pago " + idPago));
+        Reservacion reservacion = obtener(anterior.getIdReservacion());
+        if (!reservacion.isActiva()) {
+            throw new NegocioException("La reservacion " + reservacion.getId()
+                + " esta cancelada: sus pagos ya no se pueden modificar");
+        }
+        BigDecimal totalNuevo = reservacion.getMontoPagado()
+            .subtract(anterior.getMonto()).add(nuevoMonto);
+        if (totalNuevo.compareTo(reservacion.getCostoAplicable()) > 0) {
+            throw new NegocioException("El pago excede el saldo disponible de la reservacion");
+        }
+        Pago actualizado = new Pago(idPago, anterior.getIdReservacion(), nuevoMonto, nuevaFecha);
+        exigirMinimoSiOcupado(reservacion, totalNuevo);
+        reservacion.reemplazarPago(actualizado);
+        pagos.actualizar(actualizado);
+        ocuparSiCubreMinimo(reservacion);
+        return actualizado;
+    }
+
+    /**
+     * Elimina un abono. Si el stand ya está Ocupado (estado final) no se permite dejar
+     * la reservación por debajo del porcentaje mínimo pagado.
+     */
+    public void eliminarPago(String idPago) {
+        exigirPagos();
+        Pago pago = pagos.buscarPorId(idPago)
+            .orElseThrow(() -> new NegocioException("No existe el pago " + idPago));
+        Reservacion reservacion = obtener(pago.getIdReservacion());
+        if (reservacion.isActiva()) {
+            exigirMinimoSiOcupado(reservacion, reservacion.getMontoPagado().subtract(pago.getMonto()));
+        }
+        reservacion.eliminarPago(idPago);
+        pagos.eliminar(idPago);
+        ocuparSiCubreMinimo(reservacion);
+    }
+
+    /** Ocupado es un estado final: un cambio de pagos no puede dejarlo sin el mínimo pagado. */
+    private void exigirMinimoSiOcupado(Reservacion reservacion, BigDecimal totalResultante) {
+        if (reservacion.getStand().getEstado() != EstadoStand.OCUPADO) {
+            return;
+        }
+        BigDecimal minimo = reservacion.getCostoAplicable()
+            .multiply(BigDecimal.valueOf(configuracion.getPorcentajeMinimoOcupacion()))
+            .divide(BigDecimal.valueOf(100));
+        if (totalResultante.compareTo(minimo) < 0) {
+            throw new NegocioException("El stand " + reservacion.getStand().getId()
+                + " ya esta ocupado: los pagos no pueden quedar por debajo del minimo ($" + minimo + ")");
+        }
+    }
+
+    /** Pasa el stand a Ocupado cuando los pagos alcanzan el porcentaje mínimo (nunca lo regresa). */
+    private void ocuparSiCubreMinimo(Reservacion reservacion) {
+        Stand stand = reservacion.getStand();
+        if (reservacion.isActiva() && stand.getEstado() == EstadoStand.RESERVADO
+                && reservacion.haCubiertoAlMenos(configuracion.getPorcentajeMinimoOcupacion())) {
+            servicioStands.cambiarEstado(stand.getId(), EstadoStand.OCUPADO);
+        }
+    }
+
+    /** Folio corto y legible: PAG-0001, PAG-0002... Toma el mayor existente y suma uno (no se repite al borrar). */
+    private String siguienteIdPago() {
+        List<Pago> existentes = new ArrayList<>();
+        if (pagos != null) {
+            existentes.addAll(pagos.listar());
+        } else {
+            for (Reservacion r : reservaciones.listar()) {
+                existentes.addAll(r.getPagos());
+            }
+        }
+        int mayor = 0;
+        for (Pago p : existentes) {
+            String id = p.getId();
+            if (id != null && id.matches("PAG-\\d+")) {
+                mayor = Math.max(mayor, Integer.parseInt(id.substring(4)));
+            }
+        }
+        return String.format("PAG-%04d", mayor + 1);
+    }
+
+    private void exigirPagos() {
+        if (pagos == null) {
+            throw new NegocioException("La gestion de pagos persistentes requiere la conexion JDBC");
+        }
     }
 
     /**
@@ -161,6 +312,11 @@ public class ServicioReservaciones {
     public Reservacion obtener(String id) {
         return reservaciones.buscarPorId(id)
             .orElseThrow(() -> new NegocioException("No existe la reservacion " + id));
+    }
+
+    /** Read: todas las reservaciones, activas o canceladas. */
+    public List<Reservacion> listar() {
+        return reservaciones.listar();
     }
 
     public List<Reservacion> listarActivas() {

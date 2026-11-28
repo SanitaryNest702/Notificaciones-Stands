@@ -94,7 +94,63 @@ public class Reservacion {
         if (pago == null) {
             throw new IllegalArgumentException("El pago no puede ser nulo");
         }
+        if (pago.getIdReservacion() != null && !id.equals(pago.getIdReservacion())) {
+            throw new IllegalArgumentException("El pago pertenece a otra reservacion");
+        }
+        if (pago.getId() != null && buscarIndicePago(pago.getId()) >= 0) {
+            throw new IllegalArgumentException("Ya existe el pago " + pago.getId());
+        }
         pagos.add(pago);
+    }
+
+    /** Sustituye un pago existente conservando su posición en el historial. */
+    public void reemplazarPago(Pago pago) {
+        if (pago == null || pago.getId() == null) {
+            throw new IllegalArgumentException("El pago actualizado necesita un identificador");
+        }
+        if (pago.getIdReservacion() != null && !id.equals(pago.getIdReservacion())) {
+            throw new IllegalArgumentException("El pago pertenece a otra reservacion");
+        }
+        int indice = buscarIndicePago(pago.getId());
+        if (indice < 0) {
+            throw new IllegalArgumentException("No existe el pago " + pago.getId()
+                + " en la reservacion " + id);
+        }
+        pagos.set(indice, pago);
+    }
+
+    /** Elimina del historial el pago cuyo identificador se indica. */
+    public void eliminarPago(String idPago) {
+        int indice = buscarIndicePago(idPago);
+        if (indice < 0) {
+            throw new IllegalArgumentException("No existe el pago " + idPago
+                + " en la reservacion " + id);
+        }
+        pagos.remove(indice);
+    }
+
+    private int buscarIndicePago(String idPago) {
+        if (idPago == null) {
+            return -1;
+        }
+        for (int i = 0; i < pagos.size(); i++) {
+            if (idPago.equals(pagos.get(i).getId())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Restaura los datos persistidos del costo de la reservación al reconstruirla
+     * desde la base de datos.
+     */
+    public void restaurarCostoAplicable(BigDecimal costo, boolean descuentoAsegurado) {
+        if (costo == null || costo.signum() <= 0) {
+            throw new IllegalArgumentException("El costo aplicable debe ser mayor a cero");
+        }
+        this.costoAplicable = costo;
+        this.descuentoAsegurado = descuentoAsegurado;
     }
 
     /** Porcentaje del costo ya cubierto, de 0 a 100. */
@@ -133,3 +189,4 @@ public class Reservacion {
             + " (pagado " + getPorcentajePagado() + "%)";
     }
 }
+
