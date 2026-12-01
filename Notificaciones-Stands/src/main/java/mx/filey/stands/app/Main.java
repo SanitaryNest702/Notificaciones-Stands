@@ -16,6 +16,7 @@ import mx.filey.stands.datos.Reservacion;
 import mx.filey.stands.datos.Stand;
 import mx.filey.stands.negocio.CalculadoraPrecios;
 import mx.filey.stands.negocio.RelojSimulado;
+import mx.filey.stands.negocio.ServicioReportesPagos;
 import mx.filey.stands.negocio.ServicioReservaciones;
 import mx.filey.stands.negocio.ServicioStands;
 import mx.filey.stands.notificaciones.Notificacion;
@@ -64,7 +65,97 @@ public class Main {
     }
 
     public static void main(String[] args) {
+        simularReportesDePagos();
         new Main().ejecutar();
+    }
+
+    /**
+     * Simulacion sin UI de las tareas de pagos: crea los objetos, genera pagos completos,
+     * parciales y vencidos, y llama a los metodos de {@link ServicioReportesPagos}.
+     * El reloj es simulado y fijo para que la salida sea siempre la misma.
+     */
+    static void simularReportesDePagos() {
+        Configuracion config = Configuracion.cargarPorDefecto();
+        RelojSimulado reloj = new RelojSimulado(LocalDate.of(2026, 12, 1));
+        CalculadoraPrecios calc = new CalculadoraPrecios(config);
+        Repositorio<Editorial> editoriales = new RepositorioEnMemoria<>(Editorial::getId);
+        ServicioStands stands = new ServicioStands(new RepositorioEnMemoria<>(Stand::getId), calc);
+        ServicioReservaciones reservas = new ServicioReservaciones(stands, editoriales,
+            new RepositorioEnMemoria<>(Reservacion::getId), calc, config, reloj);
+        ServicioReportesPagos reportes = new ServicioReportesPagos(reservas, config, reloj);
+
+        editoriales.guardar(new Editorial("E-1", "Editorial Horizonte", "contacto@horizonte.example"));
+        editoriales.guardar(new Editorial("E-2", "Ediciones del Sur", "ventas@delsur.example"));
+        editoriales.guardar(new Editorial("E-3", "Libros Peninsulares", "info@peninsulares.example"));
+        editoriales.guardar(new Editorial("E-4", "Editoriales del Bombo", "info@bombo.example"));
+        editoriales.guardar(new Editorial("E-5", "Letras Nuevas", "hola@letras.example"));
+        for (String[] s : new String[][] {{"A-01", "9"}, {"A-02", "9"}, {"A-03", "12"},
+                                          {"B-01", "18"}, {"B-02", "18"}, {"B-03", "24"}}) {
+            stands.crearStand(s[0], Double.parseDouble(s[1]));
+        }
+
+        // Dia 0 (2026-12-01): todas apartan. Horizonte (E-1) aparta dos stands.
+        reservas.reservar("A-01", "E-1");   // R-1: pagara todo en un pago
+        reservas.reservar("A-02", "E-1");   // R-2: solo un abono (Horizonte queda con una saldada y una no)
+        reservas.reservar("A-03", "E-3");   // R-3: pagara todo en dos abonos
+        reservas.reservar("B-01", "E-4");   // R-4: pagara mas del minimo (30%): Ocupado pero con saldo
+        reservas.reservar("B-02", "E-2");   // R-5: nunca paga: vencera
+        reservas.reservar("B-03", "E-5");   // R-6: abono bajo el minimo, vencera
+        reservas.registrarPago("R-1", new BigDecimal("12150"));   // 13,500 - 10% pronto pago = 12,150
+        reservas.registrarPago("R-2", new BigDecimal("2000"));
+        reservas.registrarPago("R-3", new BigDecimal("10000"));   // costo 16,200: >30% -> Ocupado
+        reservas.registrarPago("R-4", new BigDecimal("8000"));    // costo 24,300: >30% (7,290) -> Ocupado, con saldo
+        reservas.registrarPago("R-6", new BigDecimal("1000"));
+        reloj.avanzarDias(5);
+        reservas.registrarPago("R-3", new BigDecimal("6200"));    // completa los 16,200: queda saldada
+
+        imprimirReportes("Dia 5 (" + reloj.hoy() + "): aun nadie vence", reportes);
+
+        // Dia 16: pasa la fecha limite (15 dias) de las reservas que no llegaron al minimo.
+        reloj.avanzarDias(11);
+        List<Reservacion> liberadas = reservas.liberarReservasVencidas();
+        System.out.println();
+        System.out.println("*** " + reloj.hoy() + ": reservas vencidas y liberadas: " + liberadas);
+        imprimirReportes("Dia 16 (" + reloj.hoy() + ")", reportes);
+
+        // Pasada la fecha maxima de pago: R-4 (Ocupado con saldo) queda en mora.
+        reloj.avanzarDias((int) ChronoUnit.DAYS.between(reloj.hoy(), config.getFechaMaximaPago()) + 1);
+        imprimirReportes("Despues de la fecha maxima de pago (" + reloj.hoy() + ")", reportes);
+        System.out.println();
+    }
+
+    private static void imprimirReportes(String titulo, ServicioReportesPagos reportes) {
+        System.out.println();
+        System.out.println("=========== " + titulo + " ===========");
+        System.out.println("TAREA 1 - Editoriales que ya cumplieron con su reservacion:");
+        List<ServicioReportesPagos.EditorialSaldada> saldadas = reportes.listarEditorialesSaldadas();
+        if (saldadas.isEmpty()) {
+            System.out.println("  (ninguna)");
+        }
+        for (ServicioReportesPagos.EditorialSaldada e : saldadas) {
+            System.out.println("  " + e.editorial().getNombre() + " (" + e.editorial().getId() + ")");
+            for (Reservacion r : e.saldadas()) {
+                System.out.println("     SALDADA   " + r.getId() + " stand " + r.getStand().getId()
+                    + " | costo $" + r.getCostoAplicable() + " | pagado $" + r.getMontoPagado());
+            }
+            for (Reservacion r : e.conSaldoPendiente()) {
+                System.out.println("     con saldo " + r.getId() + " stand " + r.getStand().getId()
+                    + " | falta $" + r.getSaldoPendiente());
+            }
+        }
+        System.out.println("TAREA 2 - Saldos pendientes:");
+        List<ServicioReportesPagos.SaldoPendiente> pendientes = reportes.listarSaldosPendientes();
+        if (pendientes.isEmpty()) {
+            System.out.println("  (sin saldos pendientes)");
+        }
+        for (ServicioReportesPagos.SaldoPendiente p : pendientes) {
+            Reservacion r = p.reservacion();
+            System.out.println("  " + r.getId() + " | " + r.getEditorial().getNombre()
+                + " | stand " + r.getStand().getId() + " (" + r.getStand().getEstado() + ")"
+                + " | costo $" + p.costo() + " | pagado $" + p.pagado()
+                + " | SALDO $" + p.saldo() + " | limite " + p.fechaLimite()
+                + (p.enMora() ? " | EN MORA" : ""));
+        }
     }
 
     /** Bucle principal del menú; es visible en el paquete para poder probarlo. */
